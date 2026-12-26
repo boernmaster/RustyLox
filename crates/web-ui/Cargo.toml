@@ -44,7 +44,7 @@ async-stream = "0.3"
 chrono = "0.4"
 
 # ZIP archive creation (full Miniserver binary backup)
-zip = "2.1"
+zip = "9"
 
 # Base64 decoding for HTTP Basic Auth
 base64 = { workspace = true }

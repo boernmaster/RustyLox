@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Updated dependencies with known advisories, including `zip` 2 to 9 (backup restore and plugin installation)
+
 ## [1.6.0] - 2026-12-26
 
 ### Changed

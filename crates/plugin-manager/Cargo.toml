@@ -14,7 +14,7 @@ tracing = { workspace = true }
 tokio = { workspace = true, features = ["fs", "process"] }
 
 # ZIP extraction
-zip = "2.1"
+zip = "9"
 
 # INI parsing for plugin.cfg
 serde_ini = "0.2"
