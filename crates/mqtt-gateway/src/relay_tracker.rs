@@ -16,7 +16,7 @@ pub struct HttpRelayEntry {
     pub virtual_input: String,
     /// Original MQTT topic
     pub original_topic: String,
-    /// Last value sent
+    /// Last value received
     pub last_value: String,
     /// Unix timestamp of last arrival
     pub timestamp: u64,
@@ -33,7 +33,7 @@ pub struct HttpRelayEntry {
 pub struct MsRelayResult {
     /// Miniserver ID
     pub ms_id: String,
-    /// HTTP status code (200, 404, 500, 0=not sent yet)
+    /// HTTP status code (200, 404, 429, ..., 0=no answer)
     pub code: u16,
     /// Unix timestamp of last send
     pub last_sent: u64,
@@ -106,7 +106,7 @@ impl RelayTracker {
         }
     }
 
-    /// Record an HTTP relay event (topic received from MQTT, sent to Miniserver via HTTP)
+    /// Record the result of an HTTP request to the Miniserver
     pub fn record_http_relay(&self, topic: &str, value: &str, ms_id: &str, http_code: u16) {
         let virtual_input = topic.replace('/', "_");
         let now = now_unix();
@@ -114,9 +114,8 @@ impl RelayTracker {
         self.http_entries
             .entry(virtual_input.clone())
             .and_modify(|entry| {
-                entry.last_value = value.to_string();
-                entry.timestamp = now;
-                // Update or add MS relay result
+                // Value and arrival time are recorded on arrival; a newer value may
+                // already be waiting. Update or add the MS relay result only.
                 if let Some(result) = entry.relay_results.iter_mut().find(|r| r.ms_id == ms_id) {
                     result.code = http_code;
                     result.last_sent = now;
@@ -150,7 +149,7 @@ impl RelayTracker {
             });
     }
 
-    /// Record an HTTP topic that was received but not yet sent (cached)
+    /// Record the arrival of an HTTP topic, whether or not it will be sent
     pub fn record_http_cached(&self, topic: &str, value: &str) {
         let virtual_input = topic.replace('/', "_");
         let now = now_unix();

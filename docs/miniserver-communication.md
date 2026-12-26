@@ -134,6 +134,13 @@ MQTT message arrives: home/temperature = 23.5
   -> Miniserver updates the Virtual Input
 ```
 
+RustyLox sends at most 2 requests per second and only the latest value per
+input. An unchanged value is repeated only if the last send is 10 minutes old
+("Disable cache" on the topic turns this off). An input the Miniserver does not
+know is skipped for 10 minutes: after creating it in Loxone Config, reload the
+subscriptions to use it at once. Short pulses can be lost over HTTP; use UDP
+(option B) for them.
+
 ### Option B: UDP Virtual Input
 
 If a Miniserver has a `udpport` configured (in the Miniserver settings page),

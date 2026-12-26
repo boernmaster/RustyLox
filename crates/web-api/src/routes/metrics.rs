@@ -105,7 +105,7 @@ pub async fn detailed_health(
                 "No miniserver configured",
             ));
         } else {
-            // Check actual connectivity for first miniserver
+            // Check that every configured miniserver has a usable client
             let mut all_healthy = true;
             let mut error_msg = String::new();
 
@@ -120,12 +120,9 @@ pub async fn detailed_health(
                     }
                 };
 
-                if let Ok(client) = state.get_miniserver_client(id_num).await {
-                    // Try simple call to check connectivity.
-                    // HTTP errors are normal (e.g. miniserver temporarily unreachable)
-                    // and should not cause a degraded status.
-                    let _ = client.http().call("/dev/lan/txp").await;
-                } else {
+                // No request to the Miniserver: it throttles HTTP, and an
+                // unreachable Miniserver does not count as degraded anyway
+                if state.get_miniserver_client(id_num).await.is_err() {
                     all_healthy = false;
                     error_msg = format!("MS {}: Failed to create client", id);
                     break;

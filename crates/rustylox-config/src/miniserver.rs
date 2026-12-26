@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Miniserver configuration entry
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MiniserverConfig {
     #[serde(rename = "Admin")]
     pub admin: String,

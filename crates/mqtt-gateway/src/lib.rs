@@ -9,6 +9,7 @@
 
 pub mod broker_client;
 pub mod mqtt_finder;
+pub mod outbox;
 pub mod relay;
 pub mod relay_tracker;
 pub mod stats;
@@ -166,6 +167,12 @@ impl MqttGateway {
             })
         };
 
+        // Start HTTP worker (sends queued values to the Miniserver)
+        let http_worker_handle = {
+            let relay = Arc::clone(&self.relay);
+            tokio::spawn(async move { relay.run_http_worker().await })
+        };
+
         // Start periodic stats logger (every 5 minutes)
         let stats_logger_handle = {
             let stats = Arc::clone(&self.stats);
@@ -209,6 +216,11 @@ impl MqttGateway {
             },
             async {
                 processor_handle
+                    .await
+                    .map_err(|e| rustylox_core::Error::gateway(e.to_string()))
+            },
+            async {
+                http_worker_handle
                     .await
                     .map_err(|e| rustylox_core::Error::gateway(e.to_string()))
             },
@@ -308,7 +320,7 @@ impl MqttGateway {
                         self.stats.inc_relayed();
                         self.relay
                             .send_to_miniserver(&result.topic, &result.value)
-                            .await?;
+                            .await;
                     } else {
                         self.stats.inc_filtered();
                         self.relay_tracker
@@ -331,7 +343,7 @@ impl MqttGateway {
                     if result.relay_to_miniserver {
                         self.relay
                             .send_to_miniserver(&result.topic, &result.value)
-                            .await?;
+                            .await;
                     }
                 }
             }
@@ -345,7 +357,7 @@ impl MqttGateway {
                     self.broker_client.publish(&topic, &value).await?;
                 }
                 if relay_to_miniserver {
-                    self.relay.send_to_miniserver(&topic, &value).await?;
+                    self.relay.send_to_miniserver(&topic, &value).await;
                 }
             }
         }
@@ -398,6 +410,7 @@ impl MqttGateway {
     pub async fn reload_subscriptions(&self) -> Result<()> {
         info!("Reloading subscriptions");
         self.subscription_manager.load().await?;
+        self.relay.clear_missing_inputs();
 
         // Re-subscribe on broker
         let subscriptions = self.subscription_manager.get_all();

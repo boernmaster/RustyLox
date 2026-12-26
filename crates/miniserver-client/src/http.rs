@@ -1,6 +1,6 @@
 //! HTTP/HTTPS client for Miniserver communication
 
-use reqwest::{Client, ClientBuilder};
+use reqwest::{Client, ClientBuilder, StatusCode};
 use rustylox_config::MiniserverConfig;
 use rustylox_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,50 @@ pub struct MonitorEvent {
     pub error: Option<String>,
 }
 
+/// Pause after a 429 without a usable Retry-After header
+const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
+/// Longest Retry-After that is honoured, so a bogus header cannot stop sending for days
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
+
+/// What the Miniserver did with a single value
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    /// Value accepted
+    Sent,
+    /// No virtual input with this name (404)
+    Missing,
+    /// Too many requests (429); nothing may be sent for this long
+    Throttled(Duration),
+    /// No connection (`None`), or the Miniserver answered 401, 403 or 503
+    Unreachable(Option<u16>),
+    /// Any other answer; repeating the request will not help
+    Rejected(u16),
+}
+
+impl SendOutcome {
+    /// Classify an HTTP status or the `Code` attribute of the XML response
+    fn from_code(code: u16, retry_after: Option<Duration>) -> Self {
+        match code {
+            200..=299 => Self::Sent,
+            404 => Self::Missing,
+            429 => Self::Throttled(retry_after.unwrap_or(DEFAULT_RETRY_AFTER)),
+            401 | 403 | 503 => Self::Unreachable(Some(code)),
+            _ => Self::Rejected(code),
+        }
+    }
+
+    /// The status code behind this outcome, 0 if there was no answer
+    pub fn code(&self) -> u16 {
+        match self {
+            Self::Sent => 200,
+            Self::Missing => 404,
+            Self::Throttled(_) => 429,
+            Self::Unreachable(code) => code.unwrap_or(0),
+            Self::Rejected(code) => *code,
+        }
+    }
+}
+
 /// HTTP/HTTPS client for Miniserver
 pub struct MiniserverHttpClient {
     config: MiniserverConfig,
@@ -47,6 +91,13 @@ impl std::fmt::Debug for MiniserverHttpClient {
             .field("has_monitor", &self.monitor_callback.is_some())
             .finish()
     }
+}
+
+/// Raw answer of the Miniserver
+struct HttpAnswer {
+    status: StatusCode,
+    retry_after: Option<Duration>,
+    body: String,
 }
 
 /// Miniserver XML response structure
@@ -111,6 +162,62 @@ impl MiniserverHttpClient {
         }
 
         Ok(results)
+    }
+
+    /// Send one value and report what the Miniserver did with it
+    pub async fn send_one(&self, param: &str, value: &str) -> SendOutcome {
+        let command = format!("/dev/sps/io/{}/{}", encode(param), encode(value));
+        let url = self.build_url(&command);
+        let params = format!("{}={}", param, value);
+
+        self.emit_event(MonitorEvent {
+            direction: "sent".to_string(),
+            protocol: "http".to_string(),
+            url: Some(url.clone()),
+            params: Some(params.clone()),
+            response: None,
+            code: None,
+            error: None,
+        });
+
+        let answer = match self.request(&command).await {
+            Ok(answer) => answer,
+            Err(e) => {
+                debug!("No answer from Miniserver for {}: {}", param, e);
+                self.emit_event(MonitorEvent {
+                    direction: "error".to_string(),
+                    protocol: "http".to_string(),
+                    url: Some(url),
+                    params: Some(params),
+                    response: None,
+                    code: None,
+                    error: Some(e.to_string()),
+                });
+                return SendOutcome::Unreachable(None);
+            }
+        };
+
+        // The Miniserver may answer HTTP 200 and put the real result into the XML
+        let code = if answer.status.is_success() {
+            match extract_xml_attr(&answer.body, "Code") {
+                Some(code) => code.parse().unwrap_or(500),
+                None => 200,
+            }
+        } else {
+            answer.status.as_u16()
+        };
+
+        self.emit_event(MonitorEvent {
+            direction: "received".to_string(),
+            protocol: "http".to_string(),
+            url: Some(url),
+            params: None,
+            response: extract_xml_attr(&answer.body, "value"),
+            code: Some(code.to_string()),
+            error: None,
+        });
+
+        SendOutcome::from_code(code, answer.retry_after)
     }
 
     /// Send single parameter/value pair
@@ -277,6 +384,20 @@ impl MiniserverHttpClient {
     /// # Returns
     /// Tuple of (value, code, raw_response)
     pub async fn call(&self, command: &str) -> Result<(Option<String>, Option<String>, String)> {
+        let answer = self.request(command).await?;
+
+        if !answer.status.is_success() {
+            return Err(Error::network(format!("HTTP error: {}", answer.status)));
+        }
+
+        // Parse XML response
+        let (value, code) = self.parse_response(&answer.body)?;
+
+        Ok((value, code, answer.body))
+    }
+
+    /// GET a command path and return the answer, whatever its status
+    async fn request(&self, command: &str) -> Result<HttpAnswer> {
         let url = self.build_url(command);
 
         debug!(
@@ -293,6 +414,12 @@ impl MiniserverHttpClient {
             .map_err(|e| Error::network(format!("HTTP request failed: {}", e)))?;
 
         let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok())
+            .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER));
         let body = response
             .text()
             .await
@@ -300,14 +427,11 @@ impl MiniserverHttpClient {
 
         trace!("Response ({}): {}", status, body);
 
-        if !status.is_success() {
-            return Err(Error::network(format!("HTTP error: {}", status)));
-        }
-
-        // Parse XML response
-        let (value, code) = self.parse_response(&body)?;
-
-        Ok((value, code, body))
+        Ok(HttpAnswer {
+            status,
+            retry_after,
+            body,
+        })
     }
 
     /// Build URL without credentials (credentials are sent via basic_auth)
@@ -420,5 +544,95 @@ mod tests {
 
         assert!(url.contains("192.168.1.100"));
         assert!(url.contains("/dev/sps/io/V1/100"));
+    }
+
+    /// Serve one canned HTTP response and return a client pointing at it
+    async fn client_for(response: &'static str) -> MiniserverHttpClient {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        client_on_port(port)
+    }
+
+    fn client_on_port(port: u16) -> MiniserverHttpClient {
+        MiniserverHttpClient::new(MiniserverConfig {
+            transport: "http".to_string(),
+            ipaddress: "127.0.0.1".to_string(),
+            port: port.to_string(),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    async fn outcome_of(response: &'static str) -> SendOutcome {
+        client_for(response).await.send_one("in", "1").await
+    }
+
+    #[tokio::test]
+    async fn send_one_reports_sent() {
+        let outcome = outcome_of(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<LL value=\"1\" Code=\"200\"/>",
+        )
+        .await;
+        assert_eq!(outcome, SendOutcome::Sent);
+        assert_eq!(outcome.code(), 200);
+    }
+
+    #[tokio::test]
+    async fn send_one_reports_missing_from_status_and_from_xml() {
+        let by_status = outcome_of("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n").await;
+        let by_xml = outcome_of(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n<LL value=\"0\" Code=\"404\"/>",
+        )
+        .await;
+        assert_eq!(by_status, SendOutcome::Missing);
+        assert_eq!(by_xml, SendOutcome::Missing);
+    }
+
+    #[tokio::test]
+    async fn send_one_reads_retry_after() {
+        let with_header = outcome_of(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 52\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let without_header =
+            outcome_of("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n").await;
+        let absurd = outcome_of(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 18446744073709551615\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(with_header, SendOutcome::Throttled(Duration::from_secs(52)));
+        assert_eq!(with_header.code(), 429);
+        assert_eq!(
+            without_header,
+            SendOutcome::Throttled(Duration::from_secs(60))
+        );
+        assert_eq!(absurd, SendOutcome::Throttled(MAX_RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn send_one_reports_unreachable_and_rejected() {
+        let busy =
+            outcome_of("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n").await;
+        let denied = outcome_of("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n").await;
+        let other = outcome_of("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+        assert_eq!(busy, SendOutcome::Unreachable(Some(503)));
+        assert_eq!(denied, SendOutcome::Unreachable(Some(401)));
+        assert_eq!(other, SendOutcome::Rejected(400));
+
+        // A port that was just released refuses the connection
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let refused = client_on_port(port).send_one("in", "1").await;
+        assert_eq!(refused, SendOutcome::Unreachable(None));
+        assert_eq!(refused.code(), 0);
     }
 }

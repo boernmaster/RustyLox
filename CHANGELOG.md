@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-26
+
+### Changed
+- MQTT to Miniserver over HTTP: values now go through an outbox that keeps only the latest value per virtual input and sends at most 2 requests per second. An unchanged value is sent again only if the last successful send is at least 10 minutes old; "Disable cache" on a topic turns this off. If a value changes several times while it waits, only the last one is sent over HTTP, so short pulses can be lost there. UDP still sends every message, now before HTTP and without waiting for it
+- A virtual input that the Miniserver does not know (404) and that never accepted a value is skipped for 10 minutes. Reloading the subscriptions clears this memory
+- If the Miniserver cannot be reached or answers 401, 403 or 503, the relay waits 10 seconds, keeps the values and sends every value again on its next arrival
+- "Rejected by Miniserver" in the MQTT statistics no longer counts throttled or unreachable requests
+
+### Fixed
+- The relay honours `429 Too Many Requests` from the Miniserver (firmware 17.3): it waits for `Retry-After` and then sends the newest value. So far a 429 was shown as 404 and the value was lost
+- The Incoming Overview shows the real status code of the last request
+- A changed Miniserver configuration reaches the relay without a restart
+- The health check no longer sends a request to the Miniserver whose result was ignored
+
 ## [1.5.0] - 2026-11-07
 
 ### Added

@@ -12,7 +12,7 @@ pub mod udp;
 pub mod udp_receiver;
 
 pub use delta_cache::DeltaCache;
-pub use http::{MiniserverHttpClient, MonitorCallback, MonitorEvent};
+pub use http::{MiniserverHttpClient, MonitorCallback, MonitorEvent, SendOutcome};
 pub use reboot_detector::RebootDetector;
 pub use udp::MiniserverUdpClient;
 pub use udp_receiver::{parse_udp_payload, MiniserverUdpReceiver, UdpMessage};

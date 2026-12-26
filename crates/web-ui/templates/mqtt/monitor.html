@@ -414,6 +414,7 @@
             switch (code) {
                 case 200: return { icon: '&#10004;', cls: 'icon-check', text: 'HTTP 200 OK', code: 200 };
                 case 404: return { icon: '&#9888;', cls: 'icon-notfound', text: 'HTTP 404 Not found', code: 404 };
+                case 429: return { icon: '&#9203;', cls: 'icon-question', text: 'HTTP 429 Throttled, value waiting', code: 0 };
                 case 401:
                 case 403:
                 case 500: return { icon: '&#128274;', cls: 'icon-locked', text: 'HTTP ' + code + ' Access denied', code: 500 };
@@ -517,6 +518,8 @@
                             switch (r.code) {
                                 case 200: rIcon = '&#10004;'; rText = 'MS' + r.ms_id + ': HTTP 200 Value submitted'; break;
                                 case 404: rIcon = '&#9888;'; rText = 'MS' + r.ms_id + ': HTTP 404 Input not available'; break;
+                                case 429: rIcon = '&#9203;'; rText = 'MS' + r.ms_id + ': HTTP 429 Throttled, value waiting'; break;
+                                case 0: rIcon = '?'; rText = 'MS' + r.ms_id + ': No connection, value waiting'; break;
                                 default: rIcon = '&#128274;'; rText = 'MS' + r.ms_id + ': HTTP ' + r.code; break;
                             }
                             html += rIcon + ' ' + rText + ' at ' + t + '<br>';
